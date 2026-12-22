@@ -61,8 +61,6 @@ jobs:
       - name: Build
         id: build
         continue-on-error: true
-        env:
-          SDKROOT: ${{ steps.sdk.outputs.path }}
         run: |
           set -o pipefail
           SDK=$(xcrun --sdk macosx --show-sdk-path)
