@@ -27,8 +27,10 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows as imp;
 
+// macos 必须 pub(crate)：main.rs 在 mac 上要直接调 macos::prepare_app()，
+// 声明成私有模块只有 macOS 目标才会报 E0603（Windows/Linux 编译时被 cfg 掉，看不出来）。
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 #[cfg(target_os = "macos")]
 use macos as imp;
 
