@@ -36,7 +36,6 @@ jobs:
     needs: vendor
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         include:
           - target: x86_64-apple-darwin
@@ -52,9 +51,7 @@ jobs:
         run: |
           sw_vers
           xcode-select -p
-          xcodebuild -version || true
           uname -m
-          xcrun --sdk macosx --show-sdk-path
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -63,15 +60,8 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          SDK=$(xcrun --sdk macosx --show-sdk-path)
           rustc -vV > env.txt 2>&1
           rustup target list --installed >> env.txt 2>&1
-          echo "SDK=$SDK" >> env.txt
-          if [ "${{ matrix.arch }}" = "arm64" ]; then
-            export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=clang
-            export RUSTFLAGS="-C link-arg=-arch -C link-arg=arm64 -C link-arg=-isysroot -C link-arg=$SDK"
-            echo "cross link flags: $RUSTFLAGS" >> env.txt
-          fi
           cargo build --release --features custom-protocol --target ${{ matrix.target }} 2>&1 | tee build.log
       - name: Publish build log on failure
         if: steps.build.outcome == 'failure'
@@ -87,14 +77,25 @@ jobs:
       - name: Stop on build failure
         if: steps.build.outcome == 'failure'
         run: exit 1
-      - name: Verify binary
+      - name: Inspect binary
         run: |
-          ./target/${{ matrix.target }}/release/tsf-ui-host --version
-          file ./target/${{ matrix.target }}/release/tsf-ui-host
+          BIN=target/${{ matrix.target }}/release/tsf-ui-host
+          ls -l "$BIN"
+          file "$BIN"
+          lipo -archs "$BIN" || true
+          HOST=$(uname -m)
+          if [ "${{ matrix.arch }}" = "arm64" ]; then WANT=arm64; else WANT=x86_64; fi
+          if [ "$HOST" = "$WANT" ]; then
+            echo "host matches target, smoke-run:"
+            "$BIN" --version
+          else
+            echo "cross-arch binary (host $HOST, target $WANT), skip execution"
+          fi
       - name: Package
         run: |
           mkdir -p out
           cp target/${{ matrix.target }}/release/tsf-ui-host out/tsf-ui-host-macos-${{ matrix.arch }}
+          chmod +x out/tsf-ui-host-macos-${{ matrix.arch }}
           shasum -a 256 out/tsf-ui-host-macos-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
