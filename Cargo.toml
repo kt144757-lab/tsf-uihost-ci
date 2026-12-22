@@ -1,0 +1,26 @@
+[package]
+name = "tsf-ui-host"
+version = "1.1.0"
+description = "TsfClient external WebView UI host"
+authors = ["Tsf"]
+edition = "2021"
+default-run = "tsf-ui-host"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# macos-private-api：macOS 上窗口要透明（无边框 + 底色全清）必须开这个，否则 builder
+# 直接报错；在其他平台上它只是个空开关。
+tauri = { version = "2", features = ["macos-private-api"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+
+# macOS / Linux 的窗口读取走各自系统库的 C ABI（objc / CoreGraphics / X11），
+# 链接信息写在 platform/*.rs 的 #[link] 上，这里不需要额外 crate：
+# 不引入新依赖，三端都能离线构建。
+
+[features]
+# 生产构建使用自定义协议，勿删
+custom-protocol = ["tauri/custom-protocol"]
