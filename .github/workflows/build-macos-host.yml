@@ -61,15 +61,19 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
+          rustc -vV > env.txt 2>&1
+          rustup target list --installed >> env.txt 2>&1
           cargo build --release --features custom-protocol --target ${{ matrix.target }} 2>&1 | tee build.log
       - name: Publish build log on failure
         if: steps.build.outcome == 'failure'
         run: |
-          tail -c 30000 build.log > "ci-fail-${{ matrix.arch }}.log"
+          tail -c 30000 build.log > "ci-fail-${{ matrix.arch }}-${{ github.run_id }}.log"
+          cat env.txt >> "ci-fail-${{ matrix.arch }}-${{ github.run_id }}.log"
           git config user.name "tsf-ci"
           git config user.email "tsf-ci@users.noreply.github.com"
-          git add "ci-fail-${{ matrix.arch }}.log"
-          git commit -m "ci: build failure log (${{ matrix.arch }})" || true
+          git add "ci-fail-${{ matrix.arch }}-${{ github.run_id }}.log"
+          git commit -m "ci: build failure log (${{ matrix.arch }} run ${{ github.run_id }})" || true
+          git pull --rebase origin main || true
           git push origin HEAD:main || true
       - name: Stop on build failure
         if: steps.build.outcome == 'failure'
