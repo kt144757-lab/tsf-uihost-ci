@@ -39,6 +39,8 @@ pub fn spawn(
         // 缓存上一次物理位置，只有变化时才移动，避免重复调用
         let mut last: Option<(i32, i32)> = initial;
         let mut shown = false;
+        // 只用于日志措辞：区分"第一次显示"和"最小化之后恢复"，排查时这两件事的现场差别很大
+        let mut ever_shown = false;
         // 上一次的页面缩放。窗口被拖到另一块不同 DPI 的屏上时，同一块物理像素对应的
         // 逻辑宽度会变，缩放必须跟着重算，否则界面相对窗口又变大/变小。
         // 初值给 NaN，第一轮必定算一次并落定。
@@ -49,6 +51,7 @@ pub fn spawn(
                 GameState::Unsupported => {
                     // 平台读不到游戏窗口（如 Wayland 会话里拿不到 X11 窗口号）：
                     // 放弃跟随，但先把窗口摆到当前屏幕正中再显示，别让它停在系统给的默认角落
+                    crate::note(&format!("读不到游戏窗口状态，放弃跟随 game={hwnd}"));
                     if let Some(win) = app.get_webview_window("main") {
                         let _ = win.center();
                         let _ = win.show();
@@ -59,6 +62,7 @@ pub fn spawn(
                 }
                 GameState::Gone => {
                     // 游戏窗口已销毁：退出整个宿主进程，防孤儿
+                    crate::note("游戏窗口已消失，宿主自退");
                     app.exit(0);
                     return;
                 }
@@ -67,6 +71,7 @@ pub fn spawn(
                         if shown {
                             let _ = win.hide();
                             shown = false;
+                            crate::note("游戏最小化，宿主隐藏");
                         }
                     }
                 }
@@ -110,6 +115,10 @@ pub fn spawn(
                                 let changed = !last_zoom.is_finite() || (last_zoom - z).abs() > 0.02;
                                 if changed && win.set_zoom(z).is_ok() {
                                     last_zoom = z;
+                                    crate::note(&format!(
+                                        "跟随缩放 zoom={z:.3} 外框宽={} dpi={sf:.2} 设计宽={design_w:.0}",
+                                        outer.width
+                                    ));
                                 }
                             }
                         }
@@ -121,6 +130,19 @@ pub fn spawn(
                         let _ = win.set_focus();
                         platform::activate(host, &hwnd);
                         shown = true;
+                        // 首帧与"最小化后恢复"分开记：前者能看出有没有停在左上角再挪过来，
+                        // 后者能看出 minimize 跟随有没有真的走完一轮。
+                        crate::note(&format!(
+                            "{} 位置=({x},{y}) 外框={}x{} 游戏=({},{} {}x{})",
+                            if ever_shown { "游戏恢复，宿主重新显示" } else { "首帧显示" },
+                            outer.width,
+                            outer.height,
+                            game.x,
+                            game.y,
+                            game.width,
+                            game.height
+                        ));
+                        ever_shown = true;
                     }
                 }
             }

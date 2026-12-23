@@ -104,22 +104,66 @@ fn parse_args() -> Result<HostArgs, String> {
 
 /// 诊断用的落盘日志。
 ///
-/// <p>宿主是 `windows_subsystem = "windows"` 的 GUI 程序，release 下没有控制台；
-/// 而"退出时到底有没有交还前台"这件事只能看现场。写临时目录下一个 txt，
-/// 排查完就删掉这个函数。
+/// <p>宿主是 GUI 程序（Windows 上 `windows_subsystem = "windows"`），release 下没有控制台；
+/// 而"窗口有没有挂到游戏上、退出时到底有没有交还前台"这件事只能看现场。诊断日志同时
+/// 被客户端转存到 `config/tsf/uihost/host.log`，这里再写一份固定路径的副本，方便远程
+/// 测试的人只发一个文件。
 pub(crate) fn note(msg: &str) {
     use std::io::Write;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
+    let path = diagnostic_log_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(std::env::temp_dir().join("tsf-host-exit.log"))
+        .open(&path)
     {
         let _ = writeln!(f, "{stamp} {msg}");
     }
+}
+
+/// 诊断日志的落点。
+///
+/// <p>原来写 `temp_dir()`，在 macOS 上是 `/var/folders/xx/…/T/`——玩家和远程测试的人
+/// 根本找不到，等于没日志。改成各平台的用户数据目录，路径固定、可预期，出问题只要
+/// "把这个文件发过来"。
+///
+/// <p>macOS 刻意用 `~/Library/Application Support/TsfUiHost/`（不是 temp），Linux 按
+/// XDG 落到 `$XDG_STATE_HOME` 或 `~/.local/state`，Windows 用 `%LOCALAPPDATA%`。
+pub(crate) fn diagnostic_log_path() -> std::path::PathBuf {
+    log_dir().join("host.log")
+}
+
+#[cfg(target_os = "macos")]
+fn log_dir() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    home.join("Library/Application Support/TsfUiHost")
+}
+
+#[cfg(target_os = "windows")]
+fn log_dir() -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("APPDATA"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir())
+        .join("TsfUiHost")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn log_dir() -> std::path::PathBuf {
+    let base = match std::env::var_os("XDG_STATE_HOME") {
+        Some(v) => std::path::PathBuf::from(v),
+        None => std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default()
+            .join(".local/state"),
+    };
+    base.join("TsfUiHost")
 }
 
 /// 从页面地址里取令牌（查询串里的 `t=`）。取不到返回空串。

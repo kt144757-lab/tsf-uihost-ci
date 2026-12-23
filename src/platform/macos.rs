@@ -212,12 +212,17 @@ const NS_WINDOW_ABOVE: i64 = 1;
 /// 不用 floating level（那是盖住所有 App 的置顶）。
 pub fn attach(host: HostHandle, game_hwnd: &str) {
     let (HostHandle::AppKit(view_raw), Ok(game_raw)) = (host, game_hwnd.parse::<isize>()) else {
+        crate::note(&format!(
+            "addChildWindow 跳过: 句柄不可用 host={:?} game={game_hwnd}",
+            host
+        ));
         return;
     };
     unsafe {
         // raw-window-handle 给的是 NSView；`[view window]` 换出所属 NSWindow
         let host_window = msg_id(view_raw as Id, sel("window"));
         if host_window.is_null() {
+            crate::note("addChildWindow 跳过: [view window] 返回空");
             return;
         }
         msg_void_arg_id_id(
@@ -226,6 +231,13 @@ pub fn attach(host: HostHandle, game_hwnd: &str) {
             host_window,
             NS_WINDOW_ABOVE,
         );
+        // 这两条是 mac 上唯一能证明"层级挂上了"的证据：窗口号相同就说明挂在同一个
+        // NSWindow 树上，玩家看到的是"压在游戏之上"而不是"盖住所有 App"。
+        crate::note(&format!(
+            "addChildWindow 已下发 host={} game={} order=above",
+            msg_i64(host_window, sel("windowNumber")),
+            msg_i64(game_raw as Id, sel("windowNumber"))
+        ));
     }
 }
 
@@ -235,11 +247,13 @@ pub fn attach(host: HostHandle, game_hwnd: &str) {
 /// 所以还要再叫一次 `prepare_app()`（Regular + activateIgnoringOtherApps）。
 pub fn activate(host: HostHandle, _game_hwnd: &str) {
     let HostHandle::AppKit(view_raw) = host else {
+        crate::note(&format!("makeKeyAndOrderFront 跳过: 句柄不可用 host={host:?}"));
         return;
     };
     unsafe {
         let host_window = msg_id(view_raw as Id, sel("window"));
         if host_window.is_null() {
+            crate::note("makeKeyAndOrderFront 跳过: [view window] 返回空");
             return;
         }
         msg_void_arg_id(
@@ -247,6 +261,10 @@ pub fn activate(host: HostHandle, _game_hwnd: &str) {
             sel("makeKeyAndOrderFront:"),
             std::ptr::null_mut(),
         );
+        crate::note(&format!(
+            "makeKeyAndOrderFront 已下发 win={}",
+            msg_i64(host_window, sel("windowNumber"))
+        ));
     }
     prepare_app();
 }
@@ -258,9 +276,11 @@ pub fn activate(host: HostHandle, _game_hwnd: &str) {
 /// 让游戏窗口在宿主消失的那一帧就已经是 key，玩家不会看到"窗口没了但点不动"。
 pub fn handback(game_hwnd: &str) {
     let Ok(raw) = game_hwnd.parse::<isize>() else {
+        crate::note(&format!("handback 跳过: 句柄不是数字 game={game_hwnd}"));
         return;
     };
     if raw == 0 {
+        crate::note("handback 跳过: 游戏窗口指针为 0");
         return;
     }
     unsafe {
@@ -269,6 +289,10 @@ pub fn handback(game_hwnd: &str) {
             sel("makeKeyAndOrderFront:"),
             std::ptr::null_mut(),
         );
+        crate::note(&format!(
+            "handback 已把前台还给游戏 win={}",
+            msg_i64(raw as Id, sel("windowNumber"))
+        ));
     }
 }
 
