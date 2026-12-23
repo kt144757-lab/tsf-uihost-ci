@@ -9,9 +9,9 @@ permissions:
   contents: write
 
 env:
-  # 1.1.5 sources (handback + --quit-file + ESC injection + page zoom)
-  SRC_ZIP: https://aka.doubaocdn.com/s/NMAmiNXOZh
-  SRC_VER: "1.1.5"
+  # 1.1.6 sources (diagnostic logs: fixed log path, mac os action notes, follow notes)
+  SRC_ZIP: https://aka.doubaocdn.com/s/uYNZcMZV6j
+  SRC_VER: "1.1.6"
 
 jobs:
   vendor:
@@ -88,6 +88,7 @@ jobs:
           ls -l "$BIN"
           file "$BIN"
           lipo -archs "$BIN" || true
+          strings -a "$BIN" | grep -c 'addChildWindow' || true
           HOST=$(uname -m)
           if [ "${{ matrix.arch }}" = "arm64" ]; then WANT=arm64; else WANT=x86_64; fi
           if [ "$HOST" = "$WANT" ]; then
@@ -108,7 +109,7 @@ jobs:
           path: out/tsf-ui-host-macos-${{ matrix.arch }}
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: uihost-1.1.5
-          name: TsfUiHost 1.1.5 macOS build
-          body: Automated macOS build of the TsfUiHost external WebView host (arm64 + amd64), 1.1.5 — cooperative quit, foreground handback, ESC close, page zoom.
+          tag_name: uihost-1.1.6
+          name: TsfUiHost 1.1.6 macOS build
+          body: Automated macOS build of the TsfUiHost external WebView host (arm64 + amd64), 1.1.6 — diagnostic logging for remote verification.
           files: out/tsf-ui-host-macos-${{ matrix.arch }}
