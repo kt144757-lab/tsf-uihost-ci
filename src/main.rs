@@ -102,6 +102,38 @@ fn parse_args() -> Result<HostArgs, String> {
     }
 }
 
+/// 把 panic 连同调用栈直接写进诊断日志。
+///
+/// <p>Rust 默认的 panic 只往 stderr 打一行，而宿主的 stderr 由客户端转存到它自己的
+/// 数据目录——出问题的那台机器上，这行字很容易跟着进程一起消失。装了这个钩子之后
+/// "宿主 panic" 和 "宿主被系统信号杀掉" 在日志上是两种可分辨的形状：前者有
+/// {@code PANIC thread=… msg=…} 加一段栈，后者什么都没有、只剩系统 {@code .ips}。
+///
+/// <p>栈用 {@code Backtrace::force_capture()} 抓，不依赖 {@code RUST_BACKTRACE}——
+/// 玩家机器上没人设这个环境变量，靠它等于永远拿不到栈。
+fn install_panic_hook() {
+    let fallback = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        let at = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "<未知位置>".to_string());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "<非字符串 payload>".to_string()
+        };
+        note(&format!(
+            "PANIC thread={} at={at} msg={msg}\n{bt}",
+            std::thread::current().name().unwrap_or("<unnamed>")
+        ));
+        fallback(info);
+    }));
+}
+
 /// 诊断用的落盘日志。
 ///
 /// <p>宿主是 GUI 程序（Windows 上 `windows_subsystem = "windows"`），release 下没有控制台；
@@ -257,6 +289,22 @@ fn apply_zoom(window: &tauri::WebviewWindow, logical_w: f64, design_w: f64) {
 }
 
 fn main() {
+    // 先装钩子再碰别的东西：后面任何一步（解析参数、解压、创建窗口、objc 调用）
+    // 出错都能在固定路径的 host.log 里留下现场，而不是只在 stderr 打一行就没了。
+    install_panic_hook();
+    // 只记开关名，不记值——--url 里带页面令牌，写进日志等于把令牌抄在磁盘上
+    let switches = std::env::args()
+        .skip(1)
+        .filter(|a| a.starts_with("--"))
+        .collect::<Vec<_>>()
+        .join(",");
+    note(&format!(
+        "宿主启动 pid={} ver={} os={} arch={} 参数=[{switches}]",
+        std::process::id(),
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
