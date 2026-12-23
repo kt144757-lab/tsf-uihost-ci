@@ -1,4 +1,4 @@
-name: build-macos-host
+name: build-uihost
 
 on:
   workflow_dispatch:
@@ -9,9 +9,12 @@ permissions:
   contents: write
 
 env:
-  # 1.1.6 sources (diagnostic logs: fixed log path, mac os action notes, follow notes)
-  SRC_ZIP: https://aka.doubaocdn.com/s/uYNZcMZV6j
-  SRC_VER: "1.1.6"
+  # 1.1.7 sources: macOS no longer touches the game's NSWindow across processes.
+  # Position comes from CGWindowListCopyWindowInfo (by PID), state/foreground handback
+  # from NSRunningApplication, and stacking uses collectionBehavior + floating/normal.
+  SRC_ZIP: https://aka.doubaocdn.com/s/xHHiANApIg
+  SRC_VER: "1.1.7"
+  HOST_VER: "1.1.7"
 
 jobs:
   vendor:
@@ -88,7 +91,8 @@ jobs:
           ls -l "$BIN"
           file "$BIN"
           lipo -archs "$BIN" || true
-          strings -a "$BIN" | grep -c 'addChildWindow' || true
+          echo "addChildWindow hits: $(strings -a \"$BIN\" | grep -c 'addChildWindow' || true)"
+          echo "CGWindowList hits: $(strings -a \"$BIN\" | grep -c 'kCGWindowOwnerPID' || true)"
           HOST=$(uname -m)
           if [ "${{ matrix.arch }}" = "arm64" ]; then WANT=arm64; else WANT=x86_64; fi
           if [ "$HOST" = "$WANT" ]; then
@@ -109,7 +113,58 @@ jobs:
           path: out/tsf-ui-host-macos-${{ matrix.arch }}
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: uihost-1.1.6
-          name: TsfUiHost 1.1.6 macOS build
-          body: Automated macOS build of the TsfUiHost external WebView host (arm64 + amd64), 1.1.6 — diagnostic logging for remote verification.
+          tag_name: uihost-${{ env.HOST_VER }}
+          name: TsfUiHost ${{ env.HOST_VER }} builds
+          body: Automated builds of the TsfUiHost external WebView host (${{ env.HOST_VER }}) — macOS arm64/amd64 + Linux amd64.
           files: out/tsf-ui-host-macos-${{ matrix.arch }}
+
+  linux:
+    needs: vendor
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            libx11-dev libxdo-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Environment info
+        run: |
+          uname -a
+          grep -m1 '^version' Cargo.toml
+          cat src-ver || true
+      - name: Build
+        run: |
+          set -o pipefail
+          cargo build --release --features custom-protocol --target x86_64-unknown-linux-gnu 2>&1 | tee build.log
+      - name: Inspect binary
+        run: |
+          BIN=target/x86_64-unknown-linux-gnu/release/tsf-ui-host
+          ls -l "$BIN"
+          file "$BIN"
+          ldd "$BIN" | head -30
+          "$BIN" --version
+      - name: Package
+        run: |
+          mkdir -p out
+          cp target/x86_64-unknown-linux-gnu/release/tsf-ui-host out/tsf-ui-host-linux-amd64
+          chmod +x out/tsf-ui-host-linux-amd64
+          sha256sum out/tsf-ui-host-linux-amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-amd64
+          path: out/tsf-ui-host-linux-amd64
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: uihost-${{ env.HOST_VER }}
+          name: TsfUiHost ${{ env.HOST_VER }} builds
+          body: Automated builds of the TsfUiHost external WebView host (${{ env.HOST_VER }}) — macOS arm64/amd64 + Linux amd64.
+          files: out/tsf-ui-host-linux-amd64
