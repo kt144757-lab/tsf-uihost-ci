@@ -9,12 +9,11 @@ permissions:
   contents: write
 
 env:
-  # 1.1.7 sources: macOS no longer touches the game's NSWindow across processes.
-  # Position comes from CGWindowListCopyWindowInfo (by PID), state/foreground handback
-  # from NSRunningApplication, and stacking uses collectionBehavior + floating/normal.
-  SRC_ZIP: https://aka.doubaocdn.com/s/xHHiANApIg
-  SRC_VER: "1.1.7"
-  HOST_VER: "1.1.7"
+  # 1.1.8 sources: panic hook writes the full backtrace into host.log, and the launch line
+  # records pid/version/os/arch so a crash report can be matched to a run.
+  SRC_ZIP: https://aka.doubaocdn.com/s/g5053rkPUk
+  SRC_VER: "1.1.8"
+  HOST_VER: "1.1.8"
 
 jobs:
   vendor:
@@ -92,7 +91,7 @@ jobs:
           file "$BIN"
           lipo -archs "$BIN" || true
           echo "addChildWindow hits: $(strings -a \"$BIN\" | grep -c 'addChildWindow' || true)"
-          echo "CGWindowList hits: $(strings -a \"$BIN\" | grep -c 'kCGWindowOwnerPID' || true)"
+          echo "panic-hook hits: $(strings -a \"$BIN\" | grep -c 'PANIC thread=' || true)"
           HOST=$(uname -m)
           if [ "${{ matrix.arch }}" = "arm64" ]; then WANT=arm64; else WANT=x86_64; fi
           if [ "$HOST" = "$WANT" ]; then
@@ -150,6 +149,7 @@ jobs:
           BIN=target/x86_64-unknown-linux-gnu/release/tsf-ui-host
           ls -l "$BIN"
           file "$BIN"
+          echo "panic-hook hits: $(strings -a \"$BIN\" | grep -c 'PANIC thread=' || true)"
           ldd "$BIN" | head -30
           "$BIN" --version
       - name: Package
