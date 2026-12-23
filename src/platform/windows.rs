@@ -9,7 +9,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
-pub fn inspect(hwnd: &str) -> GameState {
+/// 读游戏窗口状态。
+///
+/// @param hwnd  游戏窗口 HWND 的十进制文本
+/// @param _scale 屏幕缩放，Windows 不用（GetWindowRect / DWM 给的就是物理像素）
+pub fn inspect(hwnd: &str, _scale: f64) -> GameState {
     let raw: isize = match hwnd.parse() {
         Ok(v) => v,
         Err(_) => return GameState::Gone,
@@ -53,6 +57,9 @@ pub fn inspect(hwnd: &str) -> GameState {
         })
     }
 }
+
+/// 层级同步：Windows 靠下面的 owner 关系由窗口管理器维持，不需要反复调层级。
+pub fn sync_frontmost(_host: HostHandle, _game: &str) {}
 
 /// 把宿主设成游戏窗口的 owned window。
 ///

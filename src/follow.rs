@@ -45,9 +45,18 @@ pub fn spawn(
         // 逻辑宽度会变，缩放必须跟着重算，否则界面相对窗口又变大/变小。
         // 初值给 NaN，第一轮必定算一次并落定。
         let mut last_zoom = f64::NAN;
+        // 轮次计数：层级维护不需要每轮都做，按轮次分频
+        let mut tick: u32 = 0;
 
         loop {
-            match platform::inspect(&hwnd) {
+            // 屏幕缩放：mac 的 CoreGraphics 给的是"点"，要换成物理像素；Windows/Linux 不关心。
+            // 取宿主窗口自己的 scale——它就在游戏窗口上面，必然是同一块屏，比另找主屏准。
+            let scale = app
+                .get_webview_window("main")
+                .and_then(|w| w.scale_factor().ok())
+                .unwrap_or(1.0);
+            tick = tick.wrapping_add(1);
+            match platform::inspect(&hwnd, scale) {
                 GameState::Unsupported => {
                     // 平台读不到游戏窗口（如 Wayland 会话里拿不到 X11 窗口号）：
                     // 放弃跟随，但先把窗口摆到当前屏幕正中再显示，别让它停在系统给的默认角落
@@ -56,8 +65,10 @@ pub fn spawn(
                         let _ = win.center();
                         let _ = win.show();
                         let _ = win.set_focus();
-                        platform::activate(host, &hwnd);
                     }
+                    // AppKit 只认主线程：窗口层级的改动必须回主线程做
+                    let g = hwnd.clone();
+                    let _ = app.run_on_main_thread(move || platform::activate(host, &g));
                     return;
                 }
                 GameState::Gone => {
@@ -128,7 +139,9 @@ pub fn spawn(
                         // 位置先落地再显示：第一次 show 出来的那一帧就在正确位置
                         let _ = win.show();
                         let _ = win.set_focus();
-                        platform::activate(host, &hwnd);
+                        // AppKit 只认主线程：抢焦点、改激活策略都要回主线程做
+                        let g = hwnd.clone();
+                        let _ = app.run_on_main_thread(move || platform::activate(host, &g));
                         shown = true;
                         // 首帧与"最小化后恢复"分开记：前者能看出有没有停在左上角再挪过来，
                         // 后者能看出 minimize 跟随有没有真的走完一轮。
@@ -143,6 +156,15 @@ pub fn spawn(
                             game.height
                         ));
                         ever_shown = true;
+                    }
+
+                    // 层级维护（仅 mac 有实际动作）：前台是游戏或自己就压在游戏上，
+                    // 切到浏览器/桌面就降回普通层，不压别人。160ms 一次足够——
+                    // 人手切 App 比这慢得多，而每轮都派主线程任务不值当。
+                    if tick % 4 == 0 {
+                        let g = hwnd.clone();
+                        let _ =
+                            app.run_on_main_thread(move || platform::sync_frontmost(host, &g));
                     }
                 }
             }

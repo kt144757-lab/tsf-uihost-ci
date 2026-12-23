@@ -119,7 +119,11 @@ fn display() -> Option<*mut Display> {
     Some(addr as *mut Display)
 }
 
-pub fn inspect(hwnd: &str) -> GameState {
+/// 读游戏窗口状态。
+///
+/// @param hwnd  游戏窗口 X11 window id
+/// @param _scale 屏幕缩放，X11 不用（XGetWindowAttributes 给的就是物理像素）
+pub fn inspect(hwnd: &str, _scale: f64) -> GameState {
     // 0 / 解析失败 = 这平台拿不到 X11 窗口号（Wayland 会话就是这样）
     let raw: u64 = match hwnd.parse() {
         Ok(v) => v,
@@ -178,6 +182,9 @@ pub fn inspect(hwnd: &str) -> GameState {
 const REVERT_TO_PARENT: c_int = 2;
 /// CurrentTime
 const CURRENT_TIME: c_ulong = 0;
+
+/// 层级同步：X11 靠下面的 transient-for 关系由窗口管理器维持，不需要反复调层级。
+pub fn sync_frontmost(_host: HostHandle, _game: &str) {}
 
 /// 把宿主标成游戏窗口的 transient window（X11 的"从属窗口"）。
 ///

@@ -1,6 +1,6 @@
 [package]
 name = "tsf-ui-host"
-version = "1.1.6"
+version = "1.1.7"
 description = "TsfClient external WebView UI host"
 authors = ["Tsf"]
 edition = "2021"

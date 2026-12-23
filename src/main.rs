@@ -324,18 +324,20 @@ fn main() {
             }
 
             let host = host_handle(&window);
+            // mac 上客户端传的 x/y 是 GLFW 的屏幕点坐标，和宿主要的物理像素不是一个单位。
+            // 这平台干脆不带初值：交给跟随线程用 CoreGraphics 的点位自己算首帧位置，
+            // 比把它的点当成物理像素摆一遍再纠正更准（窗口此时还藏着，不会看到中间帧）。
+            #[cfg(target_os = "macos")]
+            let initial = None;
+            #[cfg(not(target_os = "macos"))]
+            let initial = x.zip(y);
+
             match hwnd.clone() {
                 Some(game) => {
-                    // 先挂从属关系，再让跟随线程 show + 抢焦点。
-                    // 顺序不能反：从属窗口抬前台不受前台锁限制，反过来抢不到焦点。
+                    // 先定层级关系，再让跟随线程 show + 抢焦点。
+                    // 顺序不能反：层级/从属关系先落定，抬前台那一下才落在正确的层上。
                     platform::attach(host, &game);
-                    follow::spawn(
-                        window.app_handle().clone(),
-                        Some(game),
-                        host,
-                        x.zip(y),
-                        design_w,
-                    );
+                    follow::spawn(window.app_handle().clone(), Some(game), host, initial, design_w);
                 }
                 None => {
                     // 没传游戏窗口句柄：不跟随，居中显示即可
