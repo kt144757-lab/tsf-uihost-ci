@@ -8,7 +8,7 @@
 // 坐标换算：CoreGraphics 给的是"点"，TAURI 要的是物理像素，所以乘上这块窗口自己的
 // backingScaleFactor。混合 DPI（外接屏 1x + 内建屏 2x）下这个换算是近似的——
 // 窗口跨屏时会有几像素偏差，和 Windows 端 DWM 的取法在跨屏时也不是绝对精确，同一档。
-use super::{GameRect, GameState};
+use super::{GameRect, GameState, HostHandle};
 use std::ffi::{c_char, c_void, CString};
 
 type Id = *mut c_void;
@@ -37,6 +37,12 @@ extern "C" {
     // activateIgnoringOtherApps:(BOOL) -> void
     #[link_name = "objc_msgSend"]
     fn msg_void_arg_i8(receiver: Id, sel: Sel, arg: i8);
+    // addChildWindow:(NSWindow*) ordered:(NSWindowOrderingMode) -> void
+    #[link_name = "objc_msgSend"]
+    fn msg_void_arg_id_id(receiver: Id, sel: Sel, a: Id, b: i64);
+    // makeKeyAndOrderFront:(id) -> void
+    #[link_name = "objc_msgSend"]
+    fn msg_void_arg_id(receiver: Id, sel: Sel, a: Id);
 
     fn objc_getClass(name: *const c_char) -> Id;
 }
@@ -195,3 +201,74 @@ pub fn inspect(hwnd: &str) -> GameState {
         })
     }
 }
+
+/// NSWindowAbove
+const NS_WINDOW_ABOVE: i64 = 1;
+
+/// 把宿主加成游戏窗口的 child window。
+///
+/// <p>child window 恒在 parent 之上、随 parent 一起移动/最小化，切到别的 App 时
+/// 跟着 parent 一起退到后面——正是"从游戏里打开的一层界面"该有的层级。
+/// 不用 floating level（那是盖住所有 App 的置顶）。
+pub fn attach(host: HostHandle, game_hwnd: &str) {
+    let (HostHandle::AppKit(view_raw), Ok(game_raw)) = (host, game_hwnd.parse::<isize>()) else {
+        return;
+    };
+    unsafe {
+        // raw-window-handle 给的是 NSView；`[view window]` 换出所属 NSWindow
+        let host_window = msg_id(view_raw as Id, sel("window"));
+        if host_window.is_null() {
+            return;
+        }
+        msg_void_arg_id_id(
+            game_raw as Id,
+            sel("addChildWindow:ordered:"),
+            host_window,
+            NS_WINDOW_ABOVE,
+        );
+    }
+}
+
+/// 让宿主成为 key window 并激活到前台。
+///
+/// <p>裸二进制默认是后台 App，`makeKeyAndOrderFront:` 在没激活过的 App 上不生效，
+/// 所以还要再叫一次 `prepare_app()`（Regular + activateIgnoringOtherApps）。
+pub fn activate(host: HostHandle, _game_hwnd: &str) {
+    let HostHandle::AppKit(view_raw) = host else {
+        return;
+    };
+    unsafe {
+        let host_window = msg_id(view_raw as Id, sel("window"));
+        if host_window.is_null() {
+            return;
+        }
+        msg_void_arg_id(
+            host_window,
+            sel("makeKeyAndOrderFront:"),
+            std::ptr::null_mut(),
+        );
+    }
+    prepare_app();
+}
+
+/// 退出前把 key window 还给游戏窗口。
+///
+/// <p>宿主是 child window，child 销毁后 parent 一般会自动取回 key，但强杀（SIGKILL）
+/// 或 WebView 进程先崩时这个顺序不一定发生；显式 `makeKeyAndOrderFront:` 一次，
+/// 让游戏窗口在宿主消失的那一帧就已经是 key，玩家不会看到"窗口没了但点不动"。
+pub fn handback(game_hwnd: &str) {
+    let Ok(raw) = game_hwnd.parse::<isize>() else {
+        return;
+    };
+    if raw == 0 {
+        return;
+    }
+    unsafe {
+        msg_void_arg_id(
+            raw as Id,
+            sel("makeKeyAndOrderFront:"),
+            std::ptr::null_mut(),
+        );
+    }
+}
+

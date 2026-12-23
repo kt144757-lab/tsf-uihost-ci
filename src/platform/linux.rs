@@ -7,7 +7,7 @@
 // 位置为什么要 XTranslateCoordinates：XGetWindowAttributes 给的 x/y 是相对**父窗口**的，
 // 而 TAURI 要的是屏幕绝对坐标。MC 的窗口一般直接挂在 root 上（那时两者相同），
 // 但带窗口装饰或被 WM 重设父窗口时就不一样了，所以统一翻译一次。
-use super::{GameRect, GameState};
+use super::{GameRect, GameState, HostHandle};
 use std::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
@@ -73,6 +73,9 @@ extern "C" {
         child: *mut Window,
     ) -> c_int;
     fn XSync(display: *mut Display, discard: c_int) -> c_int;
+    fn XSetTransientForHint(display: *mut Display, window: Window, prop_window: Window) -> c_int;
+    fn XRaiseWindow(display: *mut Display, window: Window) -> c_int;
+    fn XSetInputFocus(display: *mut Display, window: Window, revert_to: c_int, time: c_ulong) -> c_int;
     fn XSetErrorHandler(
         handler: extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
     ) -> *mut c_void;
@@ -168,5 +171,69 @@ pub fn inspect(hwnd: &str) -> GameState {
             width: attrs.width as u32,
             height: attrs.height as u32,
         })
+    }
+}
+
+/// RevertToParent
+const REVERT_TO_PARENT: c_int = 2;
+/// CurrentTime
+const CURRENT_TIME: c_ulong = 0;
+
+/// 把宿主标成游戏窗口的 transient window（X11 的"从属窗口"）。
+///
+/// <p>多数窗口管理器会：把 transient 保持在它的 parent 之上、parent 图标化时把
+/// transient 一起收起、切到别的应用时一起退到后面。不支持该提示的 WM 上退化成
+/// 普通窗口——那也比 `_NET_WM_STATE_ABOVE`（盖住所有东西）更接近"游戏内界面"。
+pub fn attach(host: HostHandle, game_hwnd: &str) {
+    let (HostHandle::X11(host_win), Ok(game_win)) = (host, game_hwnd.parse::<u64>()) else {
+        return;
+    };
+    let Some(dpy) = display() else { return };
+    unsafe {
+        XSetTransientForHint(dpy, host_win as Window, game_win as Window);
+        XRaiseWindow(dpy, host_win as Window);
+        XSync(dpy, 0);
+    }
+}
+
+/// 夺键盘焦点。
+///
+/// <p>X11 下焦点由 WM 决定，先 raise 再 `XSetInputFocus`：click-to-focus 的 WM
+/// 可能会随后改回去，但窗口已经是 transient、并且我们自己也把游戏输入门关上了，
+/// 焦点被抢回去也不会让玩家动起来。
+pub fn activate(host: HostHandle, _game_hwnd: &str) {
+    let HostHandle::X11(host_win) = host else {
+        return;
+    };
+    let Some(dpy) = display() else { return };
+    unsafe {
+        XRaiseWindow(dpy, host_win as Window);
+        XSetInputFocus(
+            dpy,
+            host_win as Window,
+            REVERT_TO_PARENT,
+            CURRENT_TIME,
+        );
+        XSync(dpy, 0);
+    }
+}
+
+/// 退出前把焦点还给游戏窗口。
+///
+/// <p>宿主是 transient window，X 的焦点在窗口销毁时会按 revert_to 回退，但我们退出
+/// 那一刻窗口通常还活着（只是马上要 destroy），所以显式把焦点推给 parent 更稳：
+/// 不依赖 WM 对 revert 的具体实现，也避免焦点短暂落在 root 上。
+pub fn handback(game_hwnd: &str) {
+    let Ok(game_win) = game_hwnd.parse::<u64>() else {
+        return;
+    };
+    if game_win == 0 {
+        return;
+    }
+    let Some(dpy) = display() else { return };
+    unsafe {
+        XRaiseWindow(dpy, game_win as Window);
+        XSetInputFocus(dpy, game_win as Window, REVERT_TO_PARENT, CURRENT_TIME);
+        XSync(dpy, 0);
     }
 }

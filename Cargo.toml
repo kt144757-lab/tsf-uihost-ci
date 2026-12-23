@@ -1,6 +1,6 @@
 [package]
 name = "tsf-ui-host"
-version = "1.1.0"
+version = "1.1.5"
 description = "TsfClient external WebView UI host"
 authors = ["Tsf"]
 edition = "2021"
@@ -13,9 +13,20 @@ tauri-build = { version = "2", features = [] }
 # macos-private-api：macOS 上窗口要透明（无边框 + 底色全清）必须开这个，否则 builder
 # 直接报错；在其他平台上它只是个空开关。
 tauri = { version = "2", features = ["macos-private-api"] }
+# 取宿主自己的原生窗口句柄，用来把宿主设成游戏窗口的从属窗口（owner / child / transient）。
+# Tauri 已经传递依赖 0.6.2，这里只是把它提成直接依赖，不引入新代码。
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+    # 抢前台要 AttachThreadInput：把宿主线程挂到游戏线程的输入队列上，
+    # 否则前台锁会静默拒绝 SetForegroundWindow
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Threading",
+] }
 
 # macOS / Linux 的窗口读取走各自系统库的 C ABI（objc / CoreGraphics / X11），
 # 链接信息写在 platform/*.rs 的 #[link] 上，这里不需要额外 crate：
