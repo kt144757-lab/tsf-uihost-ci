@@ -9,27 +9,30 @@ permissions:
   contents: write
 
 env:
-  SRC_ZIP: https://aka.doubaocdn.com/s/p94GbRujpD
+  # 1.1.5 sources (handback + --quit-file + ESC injection + page zoom)
+  SRC_ZIP: https://aka.doubaocdn.com/s/NMAmiNXOZh
+  SRC_VER: "1.1.5"
 
 jobs:
   vendor:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Vendor sources on first run
+      - name: Vendor sources when version marker differs
         run: |
           set -e
-          if [ -f Cargo.toml ]; then
-            echo "sources already vendored"
+          if [ -f src-ver ] && [ "$(cat src-ver)" = "$SRC_VER" ]; then
+            echo "sources already vendored at $SRC_VER"
             exit 0
           fi
           curl -fL "$SRC_ZIP" -o /tmp/src.zip
           unzip -q -o /tmp/src.zip -d "$GITHUB_WORKSPACE"
+          echo "$SRC_VER" > src-ver
           rm -f "$GITHUB_WORKSPACE/src.zip"
           git config user.name "tsf-ci"
           git config user.email "tsf-ci@users.noreply.github.com"
           git add -A
-          git commit -m "vendor TsfUiHost 1.1.0 sources" || echo "nothing to commit"
+          git commit -m "vendor TsfUiHost $SRC_VER sources" || echo "nothing to commit"
           git push origin HEAD:main
 
   macos:
@@ -52,6 +55,8 @@ jobs:
           sw_vers
           xcode-select -p
           uname -m
+          grep -m1 '^version' Cargo.toml
+          cat src-ver || true
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -103,7 +108,7 @@ jobs:
           path: out/tsf-ui-host-macos-${{ matrix.arch }}
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: uihost-1.1.0
-          name: TsfUiHost 1.1.0 macOS build
-          body: Automated macOS build of the TsfUiHost external WebView host (arm64 + amd64).
+          tag_name: uihost-1.1.5
+          name: TsfUiHost 1.1.5 macOS build
+          body: Automated macOS build of the TsfUiHost external WebView host (arm64 + amd64), 1.1.5 — cooperative quit, foreground handback, ESC close, page zoom.
           files: out/tsf-ui-host-macos-${{ matrix.arch }}
