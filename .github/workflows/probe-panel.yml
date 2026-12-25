@@ -5,11 +5,16 @@ on:
   push:
     branches: [ main ]
     paths:
-      - 'probe/**'
+      - 'probe/main.swift'
+      - 'probe/Info.plist'
       - '.github/workflows/probe-panel.yml'
 
 permissions:
   contents: write
+
+concurrency:
+  group: probe-panel
+  cancel-in-progress: true
 
 jobs:
   probe:
@@ -43,10 +48,11 @@ jobs:
         run: |
           # 真实场景里前台一直是游戏。CI 上不先把别人拉到前台，测出来的
           # “app 被激活”就是假象（没有别的 app 占着前台，系统自然把焦点给了探针）。
+          echo "front before: $(lsappinfo front 2>&1 || true)"
           open -a Finder || true
           osascript -e 'tell application "Finder" to activate' || true
           sleep 3
-          echo "front app: $(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>&1 || true)"
+          echo "front after: $(lsappinfo front 2>&1 || true)"
 
       - name: Run probe
         run: |
