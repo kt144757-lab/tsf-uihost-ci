@@ -2,11 +2,9 @@
 use super::{GameRect, GameState, HostHandle};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    SwitchToThisWindow, GWLP_HWNDPARENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 /// 读游戏窗口状态。
@@ -87,34 +85,46 @@ pub fn attach(host: HostHandle, game_hwnd: &str) {
 
 /// 夺键盘焦点。
 ///
-/// <p>仅靠 `SetForegroundWindow`：宿主进程不是前台进程、也没收到过用户输入，
-/// 系统会静默拒绝（返回 0，看起来"什么都没发生"）。标准做法是把自己的线程
-/// 挂到游戏线程的输入队列上再抢，抢完立刻摘掉。
-pub fn activate(host: HostHandle, game_hwnd: &str) {
-    let (HostHandle::Win32(host_raw), Ok(game_raw)) = (host, game_hwnd.parse::<isize>()) else {
+/// <p><b>不动游戏线程的输入队列</b>（1.1.9 起的硬规矩）。以前这里用
+/// `AttachThreadInput` 把宿主线程挂到游戏线程的输入队列上再 `SetFocus`，抢完摘掉。
+/// 那条路会留下一段"两个进程共用一条输入队列"的时间：游戏线程正在跑
+/// `glfwPollEvents`，它收尾那段会 `GetActiveWindow()` + `GetPropW(hwnd,"GLFW")`
+/// 取窗口指针，撞上这段就是读一块已经没了的窗口 —— 实测每次交易成交（页面自动关窗、
+/// 宿主 activate/handback）都必崩，栈在 `glfw.dll` 里、读越界。
+///
+/// <p>为什么现在不挂也能抢：宿主是游戏用 {@code ProcessBuilder} 拉起来的子进程，
+/// 而游戏进程当时就是前台 —— "由前台进程启动"本身就是系统允许抢前台的
+/// {@code SetForegroundWindow} 条件之一。真被前台锁拒了（返回 0），换
+/// `SwitchToThisWindow`：它是专给"另一个进程要激活自己的窗口"准备的入口，
+/// 同样不需要挂别人的输入队列。
+///
+/// @param host      宿主自己的窗口
+/// @param _game_hwnd 游戏窗口 HWND 的十进制文本（这条路上用不到了，留着保持签名一致）
+pub fn activate(host: HostHandle, _game_hwnd: &str) {
+    let HostHandle::Win32(host_raw) = host else {
         return;
     };
     unsafe {
         let host_hwnd = host_raw as HWND;
-        let game_hwnd = game_raw as HWND;
-        let game_thread = GetWindowThreadProcessId(game_hwnd, std::ptr::null_mut());
-        let my_thread = GetCurrentThreadId();
-        let attached = game_thread != 0
-            && game_thread != my_thread
-            && AttachThreadInput(game_thread, my_thread, 1) != 0;
-        SetForegroundWindow(host_hwnd);
-        SetFocus(host_hwnd);
-        if attached {
-            AttachThreadInput(game_thread, my_thread, 0);
+        let ok = SetForegroundWindow(host_hwnd);
+        if ok == 0 {
+            SwitchToThisWindow(host_hwnd, 1);
         }
+        crate::note(&format!(
+            "activate hwnd={} SetForegroundWindow={}",
+            host_raw, ok
+        ));
     }
 }
 
 /// 退出前把前台还给游戏窗口。
 ///
-/// <p>宿主此刻是前台进程，`SetForegroundWindow` 一定被接受；挂到游戏线程的输入队列
-/// 上再还，是为了让 `SetFocus` 落到游戏的输入线程上（否则键盘焦点留在已销毁的窗口上）。
-/// 进程被强杀（`TerminateProcess`）时根本走不到这里——那种死法没有窗口收尾，
+/// <p>同样不挂输入队列：宿主此刻是前台进程，`SetForegroundWindow` 对它一定被接受，
+/// 而"把前台切给游戏窗口"本身就带着焦点，那个 `SetFocus` 是多余的 —— 当初加它是怕
+/// 键盘焦点留在已销毁的窗口上，可挂着别人的输入队列去设焦点，换来的正是游戏侧
+/// `glfwPollEvents` 读到失效窗口的那一崩。
+///
+/// <p>进程被强杀（`TerminateProcess`）时根本走不到这里——那种死法没有窗口收尾，
 /// 系统不会把激活切回去，游戏要等玩家点一下才活，这正是"关了界面点不动"的成因。
 pub fn handback(game_hwnd: &str) {
     let Ok(game_raw) = game_hwnd.parse::<isize>() else {
@@ -128,19 +138,10 @@ pub fn handback(game_hwnd: &str) {
         if IsWindow(game_hwnd) == 0 {
             return;
         }
-        let game_thread = GetWindowThreadProcessId(game_hwnd, std::ptr::null_mut());
-        let my_thread = GetCurrentThreadId();
-        let attached = game_thread != 0
-            && game_thread != my_thread
-            && AttachThreadInput(game_thread, my_thread, 1) != 0;
         let ok_fg = SetForegroundWindow(game_hwnd);
-        SetFocus(game_hwnd);
-        if attached {
-            AttachThreadInput(game_thread, my_thread, 0);
-        }
         crate::note(&format!(
-            "handback hwnd={} SetForegroundWindow={} attached={}",
-            game_raw, ok_fg, attached
+            "handback hwnd={} SetForegroundWindow={}",
+            game_raw, ok_fg
         ));
     }
 }
