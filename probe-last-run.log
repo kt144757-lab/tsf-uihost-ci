@@ -1,0 +1,14 @@
+[env] screens=1
+[env] policy=1 bundle=com.tsf.uihost.probe
+[env] appActive(before)=false
+[web] loaded=true
+[panel] canBecomeKey=true isKey=true visible=true number=23 level=3
+[app] appActive(after)=true
+[web] activeElement=box
+[web] keysReceived=abc
+
+=== VERDICT ===
+guiAvailable             : yes
+A keyWindow && !appActive: FAIL  (isKey=true appActive=true)
+B webview got 'abc'      : PASS  (got='abc')
+RESULT: FAIL
