@@ -1,0 +1,45 @@
+name: probe-nonactivating-panel
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'probe/**'
+      - '.github/workflows/probe-panel.yml'
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Environment
+        run: |
+          sw_vers
+          uname -m
+          xcode-select -p
+          swift --version
+
+      - name: Build probe as .app bundle
+        run: |
+          set -e
+          APP=/tmp/probe.app
+          rm -rf "$APP"
+          mkdir -p "$APP/Contents/MacOS"
+          cp probe/Info.plist "$APP/Contents/Info.plist"
+          swiftc -swift-version 5 -O probe/main.swift \
+            -o "$APP/Contents/MacOS/probe" \
+            -framework Cocoa -framework WebKit
+          codesign --force --sign - "$APP" || true
+          ls -l "$APP/Contents/MacOS/probe"
+          file "$APP/Contents/MacOS/probe"
+
+      - name: Run probe
+        run: |
+          set +e
+          /tmp/probe.app/Contents/MacOS/probe
+          code=$?
+          echo "probe exit code = $code"
+          exit $code
