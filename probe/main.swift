@@ -5,7 +5,14 @@
 //   B. 往 panel 发 a/b/c 三个按键，网页里的 keydown 监听收到了 "abc"
 //
 // 两条都过 → nonactivating panel 这条路成立，宿主可以彻底不碰“交还前台”这件事。
-// 任何一条不过 → 这条路断，不用再谈重写。
+//
+// 探针分步测多条路径，因为“窗口成为 key”和“app 被激活”在不同调用方式下行为不同：
+//   S1 orderFrontRegardless   只上屏，不碰 key
+//   S2 makeKey                成为 key
+//   S3 becomesKeyOnlyIfNeeded 只在需要键盘输入时才成为 key
+//
+// 关键：前置条件必须有一个“别的 app 占着前台”（真实场景里就是游戏）。
+// CI 里由 workflow 先把 Finder 拉到前台，否则测出来的“被激活”是假象。
 
 import Cocoa
 import WebKit
@@ -53,12 +60,18 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
 let guiOK = NSScreen.screens.count > 0
+
+func frontmostID() -> String {
+    guard let f = NSWorkspace.shared.frontmostApplication else { return "nil" }
+    return f.bundleIdentifier ?? f.localizedName ?? "nil"
+}
+
 print("[env] screens=\(NSScreen.screens.count)")
 print("[env] policy=\(app.activationPolicy().rawValue) bundle=\(Bundle.main.bundleIdentifier ?? "nil")")
-print("[env] appActive(before)=\(app.isActive)")
+print("[env] appActive(before)=\(app.isActive) frontmost(before)=\(frontmostID())")
 
 // ---------------------------------------------------------------------------
-// 窗口：nonactivating panel + WKWebView
+// 窗口
 // ---------------------------------------------------------------------------
 
 let W: CGFloat = 520
@@ -73,7 +86,6 @@ panel.title = "probe: nonactivating panel + WKWebView"
 panel.level = .floating
 panel.isFloatingPanel = true
 panel.hidesOnDeactivate = false
-panel.becomesKeyOnlyIfNeeded = false
 panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
 let web = WKWebView(frame: NSRect(x: 0, y: 0, width: W, height: H))
@@ -81,6 +93,10 @@ panel.contentView = web
 
 let nav = Nav()
 web.navigationDelegate = nav
+
+func dumpState(_ tag: String) {
+    print("[\(tag)] isKey=\(panel.isKeyWindow) appActive=\(app.isActive) frontmost=\(frontmostID())")
+}
 
 let html = """
 <!doctype html><html><head><meta charset="utf-8"></head>
@@ -104,28 +120,57 @@ let loaded = waitUntil(8.0) { nav.loaded }
 print("[web] loaded=\(loaded)")
 
 // ---------------------------------------------------------------------------
-// 拿出来：成为 key window，但不激活 app
+// S1: 只上屏，不碰 key
 // ---------------------------------------------------------------------------
 
-panel.makeKeyAndOrderFront(nil)
+panel.orderFrontRegardless()
+pump(0.4)
+dumpState("S1 orderFrontRegardless")
+
+// ---------------------------------------------------------------------------
+// S2: 成为 key（becomesKeyOnlyIfNeeded 默认 false）
+// ---------------------------------------------------------------------------
+
+panel.makeKey()
+pump(0.4)
+dumpState("S2 makeKey")
+
+// ---------------------------------------------------------------------------
+// S3: 只在需要键盘输入时才成为 key
+// ---------------------------------------------------------------------------
+
+var s3Ok = false
+if !(panel.isKeyWindow && !app.isActive) {
+    panel.orderOut(nil)
+    pump(0.2)
+    panel.becomesKeyOnlyIfNeeded = true
+    panel.orderFrontRegardless()
+    pump(0.4)
+    dumpState("S3 becomesKeyOnlyIfNeeded orderFront")
+
+    panel.makeKey()
+    pump(0.4)
+    dumpState("S4 makeKey after becomesKeyOnlyIfNeeded")
+
+    if panel.isKeyWindow && !app.isActive {
+        s3Ok = true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 焦点进输入框
+// ---------------------------------------------------------------------------
+
 _ = panel.makeFirstResponder(web)
-pump(0.6)
-
-print("[panel] canBecomeKey=\(panel.canBecomeKey) isKey=\(panel.isKeyWindow) visible=\(panel.isVisible) number=\(panel.windowNumber) level=\(panel.level.rawValue)")
-print("[app] appActive(after)=\(app.isActive)")
-
-var activeEl = "(未返回)"
-var focused = false
 web.evaluateJavaScript("document.getElementById('box').focus(); (document.activeElement && document.activeElement.id) || 'none'") { value, error in
     if let error = error {
-        activeEl = "error: \(error.localizedDescription)"
+        print("[web] activeElement error: \(error.localizedDescription)")
     } else {
-        activeEl = (value as? String) ?? "nil"
+        print("[web] activeElement=\((value as? String) ?? "nil")")
     }
-    focused = true
 }
-_ = waitUntil(4.0) { focused }
-print("[web] activeElement=\(activeEl)")
+pump(0.5)
+dumpState("S5 after focus input")
 
 // ---------------------------------------------------------------------------
 // 发键
@@ -152,6 +197,7 @@ sendKey("a", 0)
 sendKey("b", 11)
 sendKey("c", 8)
 pump(0.8)
+dumpState("S6 after keys")
 
 var keys = "(回调未触发)"
 var keysReady = false
@@ -178,6 +224,7 @@ print("=== VERDICT ===")
 print("guiAvailable             : \(guiOK ? "yes" : "NO")")
 print("A keyWindow && !appActive: \(okA ? "PASS" : "FAIL")  (isKey=\(panel.isKeyWindow) appActive=\(app.isActive))")
 print("B webview got 'abc'      : \(okB ? "PASS" : "FAIL")  (got='\(keys)')")
+print("S3 combo also ok         : \(s3Ok ? "yes" : "no")")
 
 if !guiOK {
     print("RESULT: ENV-NO-GUI")
