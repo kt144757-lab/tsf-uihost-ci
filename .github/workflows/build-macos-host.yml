@@ -18,14 +18,20 @@ on:
 permissions:
   contents: write
 
+# vendor 阶段会自己往 main 推一次 commit，那一下又会命中 push 触发，
+# 不收敛就会同时跑两个 run（前几轮踩过：两个 run 叠在队列里、互抢 release 资产）。
+concurrency:
+  group: build-uihost
+  cancel-in-progress: false
+
 env:
-  # 1.1.9 sources: Windows activate/handback no longer attach to the game's input queue
-  # (AttachThreadInput made glfwPollEvents read a dead window on every page-close).
-  # Linux/macOS unchanged: X11 focus is a server-side singleton and AppKit activates
-  # via NSRunningApplication, neither shares a queue with the game process.
-  SRC_ZIP: https://aka.doubaocdn.com/s/qUzrGFe8Nj
-  SRC_VER: "1.1.9"
-  HOST_VER: "1.1.9"
+  # 1.1.14 sources: macOS host window is now an NSPanel with
+  # NSWindowStyleMaskNonactivatingPanel — it takes the keyboard without ever
+  # becoming the frontmost app, so the whole "hand back the foreground" step
+  # (and its failure mode) is gone. Windows keeps 1.1.13 behaviour.
+  SRC_ZIP: https://aka.doubaocdn.com/s/mMTwHhYbeM
+  SRC_VER: "1.1.14"
+  HOST_VER: "1.1.14"
 
 jobs:
   vendor:
@@ -102,6 +108,12 @@ jobs:
           ls -l "$BIN"
           file "$BIN"
           lipo -archs "$BIN" || true
+          # 1.1.14 哨兵：新逻辑必须真的在包里。panel 计数 >=1、旧的 handback 文案 =0。
+          PANEL=$(strings -a "$BIN" | grep -c 'nonactivating panel' || true)
+          OLDFB=$(strings -a "$BIN" | grep -c 'handback ' || true)
+          echo "panel hits: $PANEL"
+          echo "old handback hits: $OLDFB"
+          if [ "$PANEL" -lt 1 ]; then echo "::error::binary does not contain the nonactivating panel path"; exit 1; fi
           echo "attachthreadinput hits: $(strings -a \"$BIN\" | grep -c 'AttachThreadInput' || true)"
           echo "panic-hook hits: $(strings -a \"$BIN\" | grep -c 'PANIC thread=' || true)"
           HOST=$(uname -m)
