@@ -39,6 +39,15 @@ jobs:
           ls -l "$APP/Contents/MacOS/probe"
           file "$APP/Contents/MacOS/probe"
 
+      - name: Put another app in the foreground
+        run: |
+          # 真实场景里前台一直是游戏。CI 上不先把别人拉到前台，测出来的
+          # “app 被激活”就是假象（没有别的 app 占着前台，系统自然把焦点给了探针）。
+          open -a Finder || true
+          osascript -e 'tell application "Finder" to activate' || true
+          sleep 3
+          echo "front app: $(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>&1 || true)"
+
       - name: Run probe
         run: |
           set +e
