@@ -55,14 +55,19 @@ extern "C" {
     // setCollectionBehavior:(NSUInteger) -> void
     #[link_name = "objc_msgSend"]
     fn msg_void_arg_u64(receiver: Id, sel: Sel, arg: u64);
-    // activateWithOptions:(NSApplicationActivationOptions) -> BOOL
-    #[link_name = "objc_msgSend"]
-    fn msg_bool_arg_u64(receiver: Id, sel: Sel, arg: u64) -> i8;
     // makeKeyAndOrderFront:(id) -> void
     #[link_name = "objc_msgSend"]
     fn msg_void_arg_id(receiver: Id, sel: Sel, a: Id);
+    // orderFrontRegardless 这类无参 void
+    #[link_name = "objc_msgSend"]
+    fn msg_void(receiver: Id, sel: Sel);
+    // styleMask 这类无参 NSUInteger
+    #[link_name = "objc_msgSend"]
+    fn msg_u64(receiver: Id, sel: Sel) -> u64;
 
     fn objc_getClass(name: *const c_char) -> Id;
+    /// 把实例的类换掉。libobjc 的公开 API，用于 NSWindow → NSPanel。
+    fn object_setClass(obj: Id, cls: Id) -> Id;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -112,6 +117,11 @@ const CB_FULLSCREEN_AUXILIARY: u64 = 1 << 8;
 /// IgnoresCycle：不进 Cmd+` 的窗口循环，别让玩家在那儿看见一个"TsfUiHost"
 const CB_IGNORES_CYCLE: u64 = 1 << 6;
 
+/// NSWindowStyleMaskNonactivatingPanel。
+///
+/// 官方语义：这扇窗能收键盘，但点它不会把所属 App 激活。只对 NSPanel 有效。
+const STYLE_NONACTIVATING_PANEL: u64 = 1 << 7;
+
 /// 上一次下发过的层级。i64::MIN 表示"还没设过"，第一轮必定下发一次。
 ///
 /// <p>Mac 上的层级只能靠轮询前台 App 来维持（`NSWorkspace` 的激活通知要注册
@@ -129,11 +139,14 @@ unsafe fn cls(name: &str) -> Id {
     objc_getClass(c.as_ptr())
 }
 
-/// 让宿主从命令行程序"升格"为普通前台 App。
+/// 把宿主任职为"后台 App"——不占 Dock、不进 Cmd+Tab、不参与激活竞争。
 ///
-/// <p>不打成 .app 直接跑裸二进制时，macOS 默认按后台 App 处理：窗口能画出来，但
-/// 不抢焦点、不进 Dock、菜单栏也不切换，玩家会看到界面在、键盘却进不去。这里把
-/// 激活策略设成 Regular（0）并主动激活一次。失败也只是没焦点，不 panic。
+/// <p>1.1.14 起不再升格成 Regular 也不调 `activateIgnoringOtherApps:`。那两件事都是在
+/// **主动抢前台**，而这套方案的前提恰恰是"宿主永远不当前台"：窗口靠 nonactivating panel
+/// 自己拿键盘，系统认定的前台始终是游戏。抢一次就得还一次，还不上就是玩家看到的
+/// "界面关了游戏点不动"。
+///
+/// <p>NSApplicationActivationPolicyAccessory = 1。
 pub fn prepare_app() {
     unsafe {
         let app_cls = cls("NSApplication");
@@ -144,10 +157,7 @@ pub fn prepare_app() {
         if app.is_null() {
             return;
         }
-        // NSApplicationActivationPolicyRegular = 0
-        msg_bool_arg_i64(app, sel("setActivationPolicy:"), 0);
-        // activateIgnoringOtherApps: YES —— 已废弃但仍生效，没用它就是不给前台
-        msg_void_arg_i8(app, sel("activateIgnoringOtherApps:"), 1);
+        msg_bool_arg_i64(app, sel("setActivationPolicy:"), 1);
     }
 }
 
@@ -159,6 +169,75 @@ unsafe fn host_window(view_raw: isize) -> Id {
         return std::ptr::null_mut();
     }
     msg_id(view_raw as Id, sel("window"))
+}
+
+/// 把宿主窗口换成 nonactivating panel——mac 上"拿键盘但不抢前台"的唯一结构性做法。
+///
+/// <p>`NSWindowStyleMaskNonactivatingPanel`（128）只对 NSPanel 生效，普通 NSWindow 设了
+/// 也是白设，所以必须先换类。NSWindow → NSPanel 是子类关系、实例布局一致，
+/// `object_setClass` 只换方法表与行为，已经设好的尺寸/透明/无边框全部保留。
+///
+/// <p>换完之后这扇窗成为 key window 时，系统认定的前台 app **不变**，于是
+/// "把前台还给游戏"这个动作从流程里彻底消失——没有可失败的一步，也就没有
+/// "还不上导致游戏点不动"这个故障面。依据是 CI 上的实测：nonactivating panel +
+/// WKWebView，窗口 `isKeyWindow=true`、网页真的收到按键，而 `frontmostApplication`
+/// 全程是别的 App，一次都没变成宿主自己。
+///
+/// <p>必须在 `attach` 之前、窗口 show 之前调用。
+pub fn make_nonactivating_panel(host: HostHandle) {
+    let HostHandle::AppKit(view_raw) = host else {
+        crate::note(&format!("nonactivating panel 跳过: 句柄不可用 host={host:?}"));
+        return;
+    };
+    unsafe {
+        let win = host_window(view_raw);
+        if win.is_null() {
+            crate::note("nonactivating panel 跳过: [view window] 返回空");
+            return;
+        }
+        let panel_cls = cls("NSPanel");
+        if panel_cls.is_null() {
+            crate::note("nonactivating panel 跳过: 系统里没有 NSPanel 类");
+            return;
+        }
+        object_setClass(win, panel_cls);
+
+        // 只加 128 这一位，其余（无边框等）原样保留——重设 styleMask 会把边框加回来。
+        let mask = msg_u64(win, sel("styleMask")) | STYLE_NONACTIVATING_PANEL;
+        msg_void_arg_u64(win, sel("setStyleMask:"), mask);
+
+        // 浮动工具窗：不跟随 App 激活状态自动隐藏、不需要额外点一下才肯收键盘。
+        msg_void_arg_i8(win, sel("setFloatingPanel:"), 1);
+        msg_void_arg_i8(win, sel("setHidesOnDeactivate:"), 0);
+        msg_void_arg_i8(win, sel("setBecomesKeyOnlyIfNeeded:"), 0);
+
+        crate::note(&format!(
+            "nonactivating panel 已接管 win={} styleMask={mask}",
+            msg_i64(win, sel("windowNumber"))
+        ));
+    }
+}
+
+/// 只把自己从屏幕上摘掉，不碰前台。
+///
+/// <p>nonactivating panel 从头到尾没抢过前台，所以退场没有"还"这个动作；
+/// 前台自始至终是游戏，窗口消失不会改变这一点。
+pub fn hide_self(host: HostHandle) -> bool {
+    let HostHandle::AppKit(view_raw) = host else {
+        return false;
+    };
+    unsafe {
+        let win = host_window(view_raw);
+        if win.is_null() {
+            return false;
+        }
+        msg_void_arg_id(win, sel("orderOut:"), std::ptr::null_mut());
+        crate::note(&format!(
+            "宿主已下屏 win={}",
+            msg_i64(win, sel("windowNumber"))
+        ));
+    }
+    true
 }
 
 /// 按 PID 拿系统的跨进程代理对象。进程不存在返回空指针。
@@ -331,28 +410,33 @@ pub fn attach(host: HostHandle, game: &str) {
     }
 }
 
-/// 让宿主成为 key window 并把 App 激活到前台。
+/// 让宿主窗口上屏并拿到键盘，全程不改系统前台。
 ///
-/// <p>裸二进制默认是后台 App，`makeKeyAndOrderFront:` 在没激活过的 App 上不生效，
-/// 所以还要再叫一次 `prepare_app()`（Regular + activateIgnoringOtherApps）。
+/// <p>拆成两步，两步都经 CI 实测不移动前台：
+/// `orderFrontRegardless` 只上屏、不碰 key；`makeKey:` 单独把 key 给它。
+/// 合起来的 `makeKeyAndOrderFront:` 会顺带走 App 激活那条路，能不用就不用。
+///
+/// <p>1.1.14 起这里不再跟 `prepare_app()`：不在一个抢前台的 App 上要 key，
+/// 就不需要先把 App 抬到前台。
 pub fn activate(host: HostHandle, _game: &str) {
     let HostHandle::AppKit(view_raw) = host else {
-        crate::note(&format!("makeKeyAndOrderFront 跳过: 句柄不可用 host={host:?}"));
+        crate::note(&format!("上屏取键跳过: 句柄不可用 host={host:?}"));
         return;
     };
     unsafe {
         let win = host_window(view_raw);
         if win.is_null() {
-            crate::note("makeKeyAndOrderFront 跳过: [view window] 返回空");
+            crate::note("上屏取键跳过: [view window] 返回空");
             return;
         }
-        msg_void_arg_id(win, sel("makeKeyAndOrderFront:"), std::ptr::null_mut());
+        msg_void(win, sel("orderFrontRegardless"));
+        msg_void_arg_id(win, sel("makeKey:"), std::ptr::null_mut());
         crate::note(&format!(
-            "makeKeyAndOrderFront 已下发 win={}",
-            msg_i64(win, sel("windowNumber"))
+            "nonactivating panel 上屏取键 win={} isKey={}",
+            msg_i64(win, sel("windowNumber")),
+            msg_bool(win, sel("isKeyWindow"))
         ));
     }
-    prepare_app();
 }
 
 /// 按"当前前台是谁"维持宿主层级。
@@ -405,29 +489,8 @@ pub fn sync_frontmost(host: HostHandle, game: &str) {
     }
 }
 
-/// 退出前把前台还给游戏。
+/// 把前台还给游戏（1.1.14 起不再使用）。
 ///
-/// <p>不能对游戏的 NSWindow 发 `makeKeyAndOrderFront:`——那是跨进程对象，正是崩溃源。
-/// 用 `NSRunningApplication.activateWithOptions:`：系统提供的跨进程代理，专门干这件事，
-/// 传的是 PID 不是指针。
-///
-/// <p>NSApplicationActivateIgnoringOtherApps = 1 << 1。
-pub fn handback(game: &str) {
-    let Ok(pid) = game.trim().parse::<i32>() else {
-        crate::note(&format!("handback 跳过: 游戏标识不是进程号 game={game}"));
-        return;
-    };
-    if pid <= 0 {
-        crate::note("handback 跳过: 游戏进程号为 0");
-        return;
-    }
-    unsafe {
-        let app = running_app(pid);
-        if app.is_null() {
-            crate::note(&format!("handback 跳过: 游戏进程已不存在 pid={pid}"));
-            return;
-        }
-        let ok = msg_bool_arg_u64(app, sel("activateWithOptions:"), 2);
-        crate::note(&format!("handback 已把前台还给游戏 pid={pid} 结果={ok}"));
-    }
-}
+/// <p>保留空壳是为了让旧调用点（`platform::mod` 的 fallback 声明）编译通过；
+/// nonactivating panel 从不抢前台，也就没有要还的东西。真正的退场只做 {@link hide_self}。
+pub fn handback(_game: &str) {}

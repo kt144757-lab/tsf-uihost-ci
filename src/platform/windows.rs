@@ -3,8 +3,8 @@ use super::{GameRect, GameState, HostHandle};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    SwitchToThisWindow, GWLP_HWNDPARENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GWLP_HWNDPARENT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
 };
 
 /// 读游戏窗口状态。
@@ -85,18 +85,16 @@ pub fn attach(host: HostHandle, game_hwnd: &str) {
 
 /// 夺键盘焦点。
 ///
-/// <p><b>不动游戏线程的输入队列</b>（1.1.9 起的硬规矩）。以前这里用
-/// `AttachThreadInput` 把宿主线程挂到游戏线程的输入队列上再 `SetFocus`，抢完摘掉。
-/// 那条路会留下一段"两个进程共用一条输入队列"的时间：游戏线程正在跑
-/// `glfwPollEvents`，它收尾那段会 `GetActiveWindow()` + `GetPropW(hwnd,"GLFW")`
-/// 取窗口指针，撞上这段就是读一块已经没了的窗口 —— 实测每次交易成交（页面自动关窗、
-/// 宿主 activate/handback）都必崩，栈在 `glfw.dll` 里、读越界。
+/// <p><b>只对自己进程的窗口开口</b>（1.1.12 起的硬规矩）。以前这里用
+/// `AttachThreadInput` 把宿主线程挂到游戏线程的输入队列上再 `SetFocus`；1.1.9 去掉了挂队列，
+/// 但还留着跨进程的 `SetForegroundWindow(游戏)` 和 `SwitchToThisWindow`。这两条同样会把
+/// "当前活动窗口"这件事牵到别人的输入队列上：游戏线程正在跑 `glfwPollEvents`，它收尾那段
+/// `GetActiveWindow()` + `GetPropW(hwnd,"GLFW")` 拿到的就是**另一个客户端进程**的窗口指针，
+/// 一读越界即 `glfw.dll+0x10fa1`（12-25 15:46 双开复现、反汇编逐条落到这条读取上）。
 ///
-/// <p>为什么现在不挂也能抢：宿主是游戏用 {@code ProcessBuilder} 拉起来的子进程，
-/// 而游戏进程当时就是前台 —— "由前台进程启动"本身就是系统允许抢前台的
-/// {@code SetForegroundWindow} 条件之一。真被前台锁拒了（返回 0），换
-/// `SwitchToThisWindow`：它是专给"另一个进程要激活自己的窗口"准备的入口，
-/// 同样不需要挂别人的输入队列。
+/// <p>现在只调自己的窗口：宿主是游戏用 {@code ProcessBuilder} 拉起的子进程，而游戏当时就是前台，
+/// "由前台进程启动"本身就是系统允许 `SetForegroundWindow` 的条件之一。被前台锁拒绝就让它拒，
+/// 不再用任何绕过手段。
 ///
 /// @param host      宿主自己的窗口
 /// @param _game_hwnd 游戏窗口 HWND 的十进制文本（这条路上用不到了，留着保持签名一致）
@@ -106,10 +104,10 @@ pub fn activate(host: HostHandle, _game_hwnd: &str) {
     };
     unsafe {
         let host_hwnd = host_raw as HWND;
+        // 只对自己进程的窗口调前台：跨进程那次（1.1.11 及以前还会 SwitchToThisWindow）
+        // 会把"活动窗口"这件事牵到别人的输入队列上，正是 15:46 那次崩溃的来路。
+        // 被前台锁拒绝就让它拒：宿主是游戏拉起的子进程，正常情况下这条是允许的。
         let ok = SetForegroundWindow(host_hwnd);
-        if ok == 0 {
-            SwitchToThisWindow(host_hwnd, 1);
-        }
         crate::note(&format!(
             "activate hwnd={} SetForegroundWindow={}",
             host_raw, ok
@@ -117,31 +115,40 @@ pub fn activate(host: HostHandle, _game_hwnd: &str) {
     }
 }
 
-/// 退出前把前台还给游戏窗口。
+/// 退场：先把自己从屏幕上摘掉，**紧接着把前台交还游戏**。
 ///
-/// <p>同样不挂输入队列：宿主此刻是前台进程，`SetForegroundWindow` 对它一定被接受，
-/// 而"把前台切给游戏窗口"本身就带着焦点，那个 `SetFocus` 是多余的 —— 当初加它是怕
-/// 键盘焦点留在已销毁的窗口上，可挂着别人的输入队列去设焦点，换来的正是游戏侧
-/// `glfwPollEvents` 读到失效窗口的那一崩。
+/// <p>两步的顺序是 1.1.10 起就定下的，也是这套东西能"正常用"的前提：
+/// 窗口一隐藏，前台归属就交给系统自己挑，而系统经常挑不到游戏（挑到桌面、挑到别的应用，
+/// 或者干脆不换）。玩家看到的正是这个问题——"界面关了，游戏点不动，过一会儿再点一下才好"，
+/// 那一下点击只是在激活窗口；与此同时 `window.isFocused()` 为假，`pauseIfInactive()`
+/// 顺手替玩家弹出暂停菜单。
 ///
-/// <p>进程被强杀（`TerminateProcess`）时根本走不到这里——那种死法没有窗口收尾，
-/// 系统不会把激活切回去，游戏要等玩家点一下才活，这正是"关了界面点不动"的成因。
-pub fn handback(game_hwnd: &str) {
-    let Ok(game_raw) = game_hwnd.parse::<isize>() else {
-        return;
+/// <p>隐藏后当场主动交接，前台直接落到游戏窗口上：游戏拿到键盘焦点、门立刻撤、
+/// 暂停菜单不弹。这一步是跨进程 `SetForegroundWindow`，但宿主此刻正准备退场、
+/// 手里确实握着前台，是 Windows 允许的交接。全程**不 attach 输入队列、不 SetFocus**——
+/// 那两条才会把游戏线程的活动窗口牵到别人身上（1.1.8 及以前每次退场必崩就是它）。
+///
+/// @param host      宿主自己的窗口
+/// @param game_hwnd 游戏窗口 HWND 的十进制文本
+/// @return 是否真的把自己隐藏了
+pub fn retreat(host: HostHandle, game_hwnd: &str) -> bool {
+    let HostHandle::Win32(host_raw) = host else {
+        return false;
     };
-    if game_raw == 0 {
-        return;
-    }
     unsafe {
-        let game_hwnd = game_raw as HWND;
-        if IsWindow(game_hwnd) == 0 {
-            return;
-        }
-        let ok_fg = SetForegroundWindow(game_hwnd);
+        let host_hwnd = host_raw as HWND;
+        let hidden = ShowWindow(host_hwnd, SW_HIDE);
+        // 交还前台。游戏句柄拿不到就只下屏，别把地址 0 传给 SetForegroundWindow。
+        let fg = match game_hwnd.parse::<isize>() {
+            Ok(raw) if raw != 0 => SetForegroundWindow(raw as HWND),
+            _ => 0,
+        };
+        // 给前台切换一点时间落地：调用方紧接着就要看 isFocused。
+        std::thread::sleep(std::time::Duration::from_millis(10));
         crate::note(&format!(
-            "handback hwnd={} SetForegroundWindow={}",
-            game_raw, ok_fg
+            "retreat hwnd={} hidden={} fg={} wait=10ms",
+            host_raw, hidden, fg
         ));
+        true
     }
 }

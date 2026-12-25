@@ -75,6 +75,7 @@ extern "C" {
     fn XSync(display: *mut Display, discard: c_int) -> c_int;
     fn XSetTransientForHint(display: *mut Display, window: Window, prop_window: Window) -> c_int;
     fn XRaiseWindow(display: *mut Display, window: Window) -> c_int;
+    fn XUnmapWindow(display: *mut Display, window: Window) -> c_int;
     fn XSetInputFocus(display: *mut Display, window: Window, revert_to: c_int, time: c_ulong) -> c_int;
     fn XSetErrorHandler(
         handler: extern "C" fn(*mut Display, *mut XErrorEvent) -> c_int,
@@ -222,6 +223,20 @@ pub fn activate(host: HostHandle, _game_hwnd: &str) {
             CURRENT_TIME,
         );
         XSync(dpy, 0);
+    }
+}
+
+/// 把自己从屏幕上撤下来。焦点归还在 {@link handback} 里做。
+pub fn hide_self(host: HostHandle) -> bool {
+    let HostHandle::X11(host_win) = host else {
+        return false;
+    };
+    let Some(dpy) = display() else { return false };
+    unsafe {
+        LAST_ERROR.store(0, Ordering::Relaxed);
+        XUnmapWindow(dpy, host_win as Window);
+        XSync(dpy, 0);
+        LAST_ERROR.load(Ordering::Relaxed) != BAD_WINDOW
     }
 }
 

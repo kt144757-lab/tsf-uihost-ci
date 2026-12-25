@@ -67,6 +67,9 @@ mod imp {
     pub fn activate(_host: HostHandle, _game: &str) {}
     pub fn sync_frontmost(_host: HostHandle, _game: &str) {}
     pub fn handback(_game: &str) {}
+    pub fn hide_self(_host: HostHandle) -> bool {
+        false
+    }
 }
 
 /// 读取游戏窗口当前状态。
@@ -110,6 +113,18 @@ pub fn sync_frontmost(host: HostHandle, game_hwnd: &str) {
     imp::sync_frontmost(host, game_hwnd)
 }
 
+/// 把宿主窗口换成"收键盘但不抢前台"的形态。只有 macOS 需要。
+///
+/// <p>Windows 上靠 owner 关系天然不抢前台；Linux 上由窗口管理器处理。
+/// macOS 必须显式换类，见 {@link macos::make_nonactivating_panel}。
+/// 必须在 `attach` 之前调用。
+pub fn make_nonactivating_panel(host: HostHandle) {
+    #[cfg(target_os = "macos")]
+    macos::make_nonactivating_panel(host);
+    #[cfg(not(target_os = "macos"))]
+    let _ = host;
+}
+
 /// 退出前把前台交回游戏窗口。
 ///
 /// <p>为什么必须由宿主来做：宿主正是当前前台窗口的属主，只有它有资格、也一定被系统
@@ -117,6 +132,32 @@ pub fn sync_frontmost(host: HostHandle, game_hwnd: &str) {
 /// 游戏窗口收不到鼠标消息，表现就是"界面关了，游戏里点不动，过一会儿才活"。
 ///
 /// <p>所以这条要在进程真正退出**之前**调用（`RunEvent::Exit` 里），而不是等游戏侧补偿。
-pub fn handback(game_hwnd: &str) {
-    imp::handback(game_hwnd)
+/// 退场：把"窗口从屏幕上消失"和"把前台还给游戏"按安全顺序做完。
+///
+/// <p>顺序见各平台实现；Windows 上必须是「下屏 → 还前台 → 确认前台已到游戏」之后
+/// 才允许销毁窗口，否则游戏线程的 GLFW 事件泵会在那几帧里读到别人的窗口
+/// （`glfw.dll+0x10fa1` 那次访问违例）。
+///
+/// <p>macOS / Linux 没有这条竞态（无跨进程活动窗口查询），直接交还前台即可。
+///
+/// <p>另外注意：进程被强杀（`TerminateProcess`）时走不到这里，那没有窗口收尾，
+/// 系统不会把激活切回去，游戏要等玩家点一下才活——"关了界面点不动"就是这么来的。
+///
+/// @param host      宿主自己的窗口句柄
+/// @param game_hwnd 游戏窗口标识
+/// @return 是否确认前台已在游戏窗口上（不支持判定的平台返回 true）
+pub fn retreat(host: HostHandle, game_hwnd: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::retreat(host, game_hwnd)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // 宿主从来没抢过前台（mac 是 nonactivating panel，linux 由窗口管理器管），
+        // 退场就只是把自己从屏幕上摘掉，没有"还前台"这一步。
+        let _ = game_hwnd;
+        let hidden = imp::hide_self(host);
+        imp::handback(game_hwnd);
+        hidden
+    }
 }
