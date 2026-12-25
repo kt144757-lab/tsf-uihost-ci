@@ -8,6 +8,9 @@ on:
       - 'probe/**'
       - '.github/workflows/probe-panel.yml'
 
+permissions:
+  contents: write
+
 jobs:
   probe:
     runs-on: macos-15
@@ -39,7 +42,20 @@ jobs:
       - name: Run probe
         run: |
           set +e
-          /tmp/probe.app/Contents/MacOS/probe
+          /tmp/probe.app/Contents/MacOS/probe > /tmp/probe.log 2>&1
           code=$?
+          cat /tmp/probe.log
           echo "probe exit code = $code"
+          cp /tmp/probe.log probe-last-run.log
+          echo "$code" > probe-last-exit.txt
           exit $code
+
+      - name: Publish probe log
+        if: always()
+        run: |
+          git config user.name "tsf-ci"
+          git config user.email "tsf-ci@users.noreply.github.com"
+          git add probe-last-run.log probe-last-exit.txt || true
+          git diff --cached --quiet || git commit -m "probe: result (run ${{ github.run_id }})"
+          git pull --rebase origin main || true
+          git push origin HEAD:main || true
