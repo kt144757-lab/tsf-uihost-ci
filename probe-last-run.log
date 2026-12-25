@@ -1,14 +1,19 @@
 [env] screens=1
 [env] policy=1 bundle=com.tsf.uihost.probe
-[env] appActive(before)=false
+[env] appActive(before)=false frontmost(before)=com.apple.finder
 [web] loaded=true
-[panel] canBecomeKey=true isKey=true visible=true number=23 level=3
-[app] appActive(after)=true
+[S1 orderFrontRegardless] isKey=false appActive=false frontmost=com.apple.finder
+[S2 makeKey] isKey=true appActive=true frontmost=com.apple.finder
+[S3 becomesKeyOnlyIfNeeded orderFront] isKey=false appActive=false frontmost=com.apple.finder
+[S4 makeKey after becomesKeyOnlyIfNeeded] isKey=true appActive=true frontmost=com.apple.finder
 [web] activeElement=box
+[S5 after focus input] isKey=true appActive=true frontmost=com.apple.finder
+[S6 after keys] isKey=true appActive=true frontmost=com.apple.finder
 [web] keysReceived=abc
 
 === VERDICT ===
 guiAvailable             : yes
 A keyWindow && !appActive: FAIL  (isKey=true appActive=true)
 B webview got 'abc'      : PASS  (got='abc')
+S3 combo also ok         : no
 RESULT: FAIL
