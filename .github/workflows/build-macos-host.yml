@@ -9,11 +9,13 @@ permissions:
   contents: write
 
 env:
-  # 1.1.8 sources: panic hook writes the full backtrace into host.log, and the launch line
-  # records pid/version/os/arch so a crash report can be matched to a run.
-  SRC_ZIP: https://aka.doubaocdn.com/s/g5053rkPUk
-  SRC_VER: "1.1.8"
-  HOST_VER: "1.1.8"
+  # 1.1.9 sources: Windows activate/handback no longer attach to the game's input queue
+  # (AttachThreadInput made glfwPollEvents read a dead window on every page-close).
+  # Linux/macOS unchanged: X11 focus is a server-side singleton and AppKit activates
+  # via NSRunningApplication, neither shares a queue with the game process.
+  SRC_ZIP: https://aka.doubaocdn.com/s/qUzrGFe8Nj
+  SRC_VER: "1.1.9"
+  HOST_VER: "1.1.9"
 
 jobs:
   vendor:
@@ -90,7 +92,7 @@ jobs:
           ls -l "$BIN"
           file "$BIN"
           lipo -archs "$BIN" || true
-          echo "addChildWindow hits: $(strings -a \"$BIN\" | grep -c 'addChildWindow' || true)"
+          echo "attachthreadinput hits: $(strings -a \"$BIN\" | grep -c 'AttachThreadInput' || true)"
           echo "panic-hook hits: $(strings -a \"$BIN\" | grep -c 'PANIC thread=' || true)"
           HOST=$(uname -m)
           if [ "${{ matrix.arch }}" = "arm64" ]; then WANT=arm64; else WANT=x86_64; fi
